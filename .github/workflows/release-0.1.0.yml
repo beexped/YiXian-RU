@@ -1,0 +1,68 @@
+name: Yi Xian RU 0.1.0
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.1.0.yml']
+permissions:
+  contents: write
+concurrency: release-yixian-0.1.0
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'beexped/YiXian-RU' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Собрать и опубликовать тестовый релиз Yi Xian RU 0.1.0')
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build Windows x64
+        shell: pwsh
+        run: |
+          dotnet new globaljson --sdk-version 8.0.100 --roll-forward latestFeature
+          if ($LASTEXITCODE) { throw 'SDK selection failed' }
+          dotnet --version
+          dotnet publish YXRu.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o release
+      - name: Test the actual EXE on a synthetic UnityFS archive
+        shell: pwsh
+        run: |
+          dotnet run --project .github/smoke/Fixture.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Fixture creation failed' }
+          python .github/smoke/check.py release/YiXian-RU.exe
+          if ($LASTEXITCODE) { throw 'Installer test failed' }
+      - name: Package sources and calculate SHA-256
+        shell: pwsh
+        run: |
+          git archive --format=zip --output=release/YiXian-RU-source.zip HEAD Archive.cs Catalog.cs Lang.cs Program.cs YXRu.csproj Licenses.txt ru.gz dictionary.py BUILD-RU.md
+          if ($LASTEXITCODE) { throw 'Source export failed' }
+          Set-Location release
+          $sums = foreach ($name in 'YiXian-RU.exe','YiXian-RU-source.zip') {
+            (Get-FileHash $name -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $name
+          }
+          $sums | Set-Content -Encoding ascii SHA256SUMS.txt
+          $sums
+      - name: Publish prerelease and verify downloaded assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create v0.1.0 release/YiXian-RU.exe release/YiXian-RU-source.zip release/SHA256SUMS.txt --title "Yi Xian RU 0.1.0 — тестовая версия для Windows x64" --notes-file .github/NOTES.md --target "$env:GITHUB_SHA" --prerelease
+          if ($LASTEXITCODE) { throw 'Release creation failed' }
+          gh release download v0.1.0 --dir verified
+          if ($LASTEXITCODE) { throw 'Release download failed' }
+          foreach ($name in 'YiXian-RU.exe','YiXian-RU-source.zip','SHA256SUMS.txt') {
+            if ((Get-FileHash "release/$name").Hash -ne (Get-FileHash "verified/$name").Hash) {
+              throw "Release asset mismatch for $name"
+            }
+            Write-Output "Verified $name"
+          }
